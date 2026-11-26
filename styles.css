@@ -430,3 +430,48 @@ textarea:focus {
     justify-content: flex-end;
   }
 }
+
+/* ── Tip selector (payment modal) ─────────────────────────────────────────── */
+/* The buttons sit inside a modal whose other styling is inline, but these need
+   hover, focus and selected states, which inline styles cannot express. */
+
+.t3-tip-opt {
+  flex: 1 1 auto;
+  min-width: 62px;
+  padding: 0.5rem 0.4rem;
+  border: 1px solid #D1D5DB;
+  border-radius: 7px;
+  background: #fff;
+  color: #374151;
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.t3-tip-opt:hover {
+  border-color: #1D4ED8;
+  color: #1D4ED8;
+}
+
+/* Keyboard focus stays visible — the selected state alone is not enough. */
+.t3-tip-opt:focus-visible {
+  outline: 2px solid #1D4ED8;
+  outline-offset: 2px;
+}
+
+.t3-tip-opt.is-active {
+  background: linear-gradient(135deg, #1D4ED8, #1E40AF);
+  border-color: #1E40AF;
+  color: #fff;
+}
+
+/* Four presets plus "Other" crowd a narrow phone, so let them wrap in pairs. */
+@media (max-width: 380px) {
+  .t3-tip-opt {
+    min-width: 0;
+    flex: 1 1 28%;
+  }
+}
