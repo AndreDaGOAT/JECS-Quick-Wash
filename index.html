@@ -218,8 +218,43 @@
         <div style="background:#F9FAFB;border:1px solid #E5E7EB;border-radius:8px;padding:0.85rem 1rem;margin-bottom:1.25rem;font-size:0.85rem;color:#374151;line-height:1.6;">
           <div id="t3-modal-service" style="font-weight:700;color:#111827;margin-bottom:2px;"></div>
           <div id="t3-modal-date" style="color:#6B7280;"></div>
-          <div style="margin-top:6px;font-size:0.75rem;color:#9CA3AF;">
+          <div id="t3-modal-note" style="margin-top:6px;font-size:0.75rem;color:#9CA3AF;">
             💳 Your card will be authorized now and charged only after service is completed.
+          </div>
+        </div>
+
+        <!-- ── Tip ───────────────────────────────────────────────────────────
+             Chosen before the PaymentIntent is created, because it changes the
+             amount. The total is always shown so it is never a surprise. -->
+        <div id="t3-tip-block" style="border:1px solid #E5E7EB;border-radius:8px;padding:0.85rem 1rem;margin-bottom:1.25rem;">
+          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:0.65rem;">
+            <div style="font-size:0.85rem;font-weight:700;color:#111827;">Add a tip for your Wash Pro</div>
+            <div style="font-size:0.7rem;color:#6B7280;white-space:nowrap;">100% goes to them</div>
+          </div>
+
+          <div id="t3-tip-options" role="group" aria-label="Tip amount"
+               style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:0.65rem;">
+            <button type="button" class="t3-tip-opt" data-tip="0"      aria-pressed="false">No tip</button>
+            <button type="button" class="t3-tip-opt" data-tip="15"     aria-pressed="false">15%</button>
+            <button type="button" class="t3-tip-opt" data-tip="20"     aria-pressed="false">20%</button>
+            <button type="button" class="t3-tip-opt" data-tip="25"     aria-pressed="false">25%</button>
+            <button type="button" class="t3-tip-opt" data-tip="custom" aria-pressed="false">Other</button>
+          </div>
+
+          <div id="t3-tip-custom-wrap" style="display:none;margin-bottom:0.65rem;">
+            <label for="t3-tip-custom" style="display:block;font-size:0.72rem;color:#6B7280;margin-bottom:4px;">Tip amount</label>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span style="font-size:0.95rem;color:#6B7280;">$</span>
+              <input id="t3-tip-custom" type="number" min="0" step="1" inputmode="decimal"
+                     placeholder="0.00" aria-label="Custom tip in dollars"
+                     style="flex:1;border:1px solid #D1D5DB;border-radius:6px;padding:0.5rem 0.65rem;font-size:0.95rem;" />
+            </div>
+          </div>
+
+          <div aria-live="polite" style="border-top:1px solid #F3F4F6;padding-top:0.65rem;font-size:0.82rem;color:#374151;">
+            <div style="display:flex;justify-content:space-between;"><span>Service</span><span id="t3-sum-service">—</span></div>
+            <div style="display:flex;justify-content:space-between;margin-top:3px;"><span>Tip</span><span id="t3-sum-tip">—</span></div>
+            <div style="display:flex;justify-content:space-between;margin-top:6px;font-weight:800;color:#111827;font-size:0.98rem;"><span>Total</span><span id="t3-sum-total">—</span></div>
           </div>
         </div>
 
