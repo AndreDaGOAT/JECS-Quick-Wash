@@ -25,16 +25,93 @@ const T3_PAYMENT_WORKER_URL = "https://jecs-t3-payment.aarmstrong1234.workers.de
 // This key is safe to expose in client-side code
 const STRIPE_PUBLISHABLE_KEY = "pk_test_51ULv2vDdUitKKphkZHRSuk8ygRL8G3Kn2MWHB1Et8iN7rH8JMHmk5G8mpfNxsdm8bkRfLpA1jKaOMtuIZCiUHejD00VTPwfeZ4";
 
+// ── Tip control ───────────────────────────────
+// The whole tip goes to the Wash Pro. The revenue split is applied to the
+// service price only, and Stripe's fee on the tip is absorbed across the split
+// rather than taken out of what the customer chose to give.
+const TIP_DEFAULT_PCT         = 20;
+const TIP_CEILING_FLOOR_CENTS = 10000;   // $100
+
+const t3Money = cents => "$" + (Math.round(cents) / 100).toFixed(2);
+
+// Mirrors validateTip in the Worker, so the customer is never shown a total
+// the Worker will not honour. The Worker re-validates regardless — this copy
+// is a courtesy, not a control.
+function t3ClampTip(cents, serviceCents) {
+  if (!Number.isFinite(cents) || cents <= 0) return 0;
+  return Math.min(Math.round(cents),
+                  Math.max(TIP_CEILING_FLOOR_CENTS, serviceCents));
+}
+
+function initTipControl(serviceCents) {
+  const optsWrap   = document.getElementById("t3-tip-options");
+  const customWrap = document.getElementById("t3-tip-custom-wrap");
+  const customInp  = document.getElementById("t3-tip-custom");
+  const sService   = document.getElementById("t3-sum-service");
+  const sTip       = document.getElementById("t3-sum-tip");
+  const sTotal     = document.getElementById("t3-sum-total");
+
+  // An older index.html without the tip block: charge the service alone rather
+  // than breaking checkout.
+  if (!optsWrap || !customInp || !sTotal) {
+    console.warn("[JECS T³] Tip block not found in the page — no tip offered.");
+    return { getTipCents: () => 0 };
+  }
+
+  let mode     = TIP_DEFAULT_PCT;   // a number = percent, or the string "custom"
+  let tipCents = 0;
+
+  function render() {
+    if (mode === "custom") {
+      const dollars = parseFloat(customInp.value);
+      tipCents = t3ClampTip(
+        Math.round((Number.isFinite(dollars) ? dollars : 0) * 100), serviceCents);
+    } else {
+      tipCents = t3ClampTip(Math.round(serviceCents * mode / 100), serviceCents);
+    }
+
+    customWrap.style.display = (mode === "custom") ? "block" : "none";
+
+    optsWrap.querySelectorAll(".t3-tip-opt").forEach(b => {
+      const v  = b.dataset.tip;
+      const on = (v === "custom") ? (mode === "custom") : (Number(v) === mode);
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+
+    sService.textContent = t3Money(serviceCents);
+    sTip.textContent     = tipCents > 0 ? t3Money(tipCents) : "—";
+    sTotal.textContent   = t3Money(serviceCents + tipCents);
+  }
+
+  optsWrap.querySelectorAll(".t3-tip-opt").forEach(b => {
+    b.addEventListener("click", () => {
+      mode = (b.dataset.tip === "custom") ? "custom" : Number(b.dataset.tip);
+      render();
+      if (mode === "custom") customInp.focus();
+    });
+  });
+  customInp.addEventListener("input", render);
+
+  render();
+  return { getTipCents: () => tipCents };
+}
+
 // ── Show Stripe payment modal ─────────────────
-// Called after booking is saved and Worker returns client_secret
+// Called after the booking is saved. Unlike before, this creates the payment
+// intent itself through the createIntent callback: the amount depends on the
+// tip chosen here, so it cannot be fixed beforehand. The Card Element mounts
+// without a client secret — the secret is only needed to confirm — which is
+// what lets the tip and the card fields share one screen.
 async function showPaymentModal({
-  clientSecret, serviceLabel, formattedDate,
-  name, srn, timeWindow, address,
+  serviceCents, serviceLabel, formattedDate,
+  name, srn, timeWindow, address, isSetup, createIntent,
 }) {
   const modal   = document.getElementById("t3-payment-modal");
   const titleEl = document.getElementById("t3-modal-title");
   const svcEl   = document.getElementById("t3-modal-service");
   const dateEl  = document.getElementById("t3-modal-date");
+  const noteEl  = document.getElementById("t3-modal-note");
   const errEl   = document.getElementById("t3-card-error");
   const payBtn  = document.getElementById("t3-pay-btn");
   const payText = document.getElementById("t3-pay-btn-text");
@@ -46,6 +123,14 @@ async function showPaymentModal({
   titleEl.textContent = `Secure Your Booking — ${srn}`;
   svcEl.textContent   = serviceLabel;
   dateEl.textContent  = `${formattedDate} · ${(timeWindow || "").replace("-","–")}`;
+  if (noteEl) {
+    noteEl.textContent = isSetup
+      ? "💳 Your card is saved now and authorized about 3 days before service. " +
+        "It is only charged once the wash is complete."
+      : "💳 Your card is authorized now and only charged once the wash is complete.";
+  }
+
+  const tip = initTipControl(serviceCents);
 
   // Mount Stripe Elements
   const stripe   = window.Stripe(STRIPE_PUBLISHABLE_KEY);
@@ -62,6 +147,8 @@ async function showPaymentModal({
     },
   });
 
+  const mountEl = document.getElementById("t3-stripe-element");
+  if (mountEl) mountEl.innerHTML = "";   // guard against a second mount
   card.mount("#t3-stripe-element");
   card.on("change", e => {
     if (e.error) {
@@ -84,48 +171,47 @@ async function showPaymentModal({
       payBtn.disabled       = true;
       errEl.style.display   = "none";
 
-      const isSetupIntent = clientSecret.startsWith("seti_");
-
-      try {
-        let result;
-        if (isSetupIntent) {
-          // Save card for later charge (appointment > 7 days out)
-          result = await stripe.confirmCardSetup(clientSecret, {
-            payment_method: {
-              card,
-              billing_details: { name },
-            },
-          });
-        } else {
-          // Authorize card now (appointment ≤ 7 days out)
-          result = await stripe.confirmCardPayment(clientSecret, {
-            payment_method: {
-              card,
-              billing_details: { name },
-            },
-          });
-        }
-
-        if (result.error) {
-          errEl.textContent    = result.error.message;
-          errEl.style.display  = "block";
-          payText.style.display = "inline";
-          payLoad.style.display = "none";
-          payBtn.disabled       = false;
-          resolve(false);
-        } else {
-          // Success — close modal
-          modal.style.display  = "none";
-          document.body.style.overflow = "";
-          resolve(true);
-        }
-      } catch (err) {
-        errEl.textContent    = "Payment failed — please try again.";
-        errEl.style.display  = "block";
+      // Re-enable the button so a declined card or a failed setup can be
+      // retried without reloading the page.
+      const fail = (msg) => {
+        errEl.textContent     = msg;
+        errEl.style.display   = "block";
         payText.style.display = "inline";
         payLoad.style.display = "none";
         payBtn.disabled       = false;
         resolve(false);
+      };
+
+      try {
+        // Created now, not earlier: the amount includes the chosen tip.
+        const intent = await createIntent(tip.getTipCents());
+        if (!intent || !intent.clientSecret) {
+          return fail(intent?.error ||
+            "We could not start the payment — please try again.");
+        }
+
+        const clientSecret  = intent.clientSecret;
+        const isSetupIntent = clientSecret.startsWith("seti_");
+
+        const result = isSetupIntent
+          // Save card for later charge (appointment > 7 days out)
+          ? await stripe.confirmCardSetup(clientSecret, {
+              payment_method: { card, billing_details: { name } },
+            })
+          // Authorize card now (appointment ≤ 7 days out)
+          : await stripe.confirmCardPayment(clientSecret, {
+              payment_method: { card, billing_details: { name } },
+            });
+
+        if (result.error) return fail(result.error.message);
+
+        // Success — close modal
+        modal.style.display  = "none";
+        document.body.style.overflow = "";
+        resolve(true);
+      } catch (err) {
+        console.error("[JECS T³] Payment step failed:", err?.message || err);
+        return fail("Payment failed — please try again.");
       }
     };
   });
@@ -893,82 +979,90 @@ if (form) {
           console.warn("[JECS T³] Package price lookup failed — using fallback $25.00");
         }
 
-        setStatus("Securing your booking payment…");
-
         const endpoint = daysOut > 7
           ? `${T3_PAYMENT_WORKER_URL}/create-setup-intent`
           : `${T3_PAYMENT_WORKER_URL}/create-payment-intent`;
 
-        console.info("[JECS T³] Calling Worker:",
-          "| endpoint:", endpoint,
-          "| days out:", daysOut,
-          "| amount cents:", amountCents,
-          "| appointment_id:", appointmentId
-        );
+        // Get formatted date for modal display
+        const fmtDate2 = requestedDate
+          ? new Date(requestedDate + "T12:00:00").toLocaleDateString("en-US", {
+              weekday: "long", year: "numeric", month: "long", day: "numeric",
+            })
+          : "To be confirmed";
 
-        const payRes = await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            appointment_id:  appointmentId,
-            customer_id:     customerId,
-            amount_cents:    amountCents,
-            customer_email:  email,
-            customer_name:   name,
-            service_label:   pkgLabel || "Quick Wash",
-            scheduled_start: scheduledStart,
-          }),
+        // The modal opens first and calls the Worker itself, once the customer
+        // has picked a tip — the tip changes the amount to authorize. The
+        // intent used to be created here, before the customer saw anything,
+        // which left nowhere for them to choose one.
+        setStatus("Please complete your secure payment…");
+        const paymentSuccess = await showPaymentModal({
+          serviceCents:  amountCents,
+          serviceLabel:  pkgLabel || "Quick Wash",
+          formattedDate: fmtDate2,
+          name,
+          srn,
+          timeWindow,
+          address,
+          isSetup: daysOut > 7,
+          createIntent: async (tipCents) => {
+            console.info("[JECS T³] Calling Worker:",
+              "| endpoint:", endpoint,
+              "| days out:", daysOut,
+              "| service cents:", amountCents,
+              "| tip cents:", tipCents,
+              "| appointment_id:", appointmentId
+            );
+
+            let payRes, payData;
+            try {
+              payRes = await fetch(endpoint, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  appointment_id:  appointmentId,
+                  customer_id:     customerId,
+                  amount_cents:    amountCents,
+                  tip_cents:       tipCents,
+                  customer_email:  email,
+                  customer_name:   name,
+                  service_label:   pkgLabel || "Quick Wash",
+                  scheduled_start: scheduledStart,
+                }),
+              });
+              payData = await payRes.json();
+            } catch (netErr) {
+              console.error("[JECS T³] Worker unreachable:", netErr?.message || netErr);
+              return { error: "We could not reach our payment service. Please try again." };
+            }
+
+            if (!payRes.ok || !payData?.client_secret) {
+              console.error("[JECS T³] Worker returned error:",
+                "| status:", payRes.status,
+                "| error:", payData?.error
+              );
+              return { error: payData?.error ||
+                `Payment setup failed (${payRes.status}). Please try again.` };
+            }
+
+            paymentClientSecret = payData.client_secret;
+            paymentIntentId     = payData.payment_intent_id || payData.setup_intent_id;
+
+            console.info("[JECS T³] Intent created:", paymentIntentId,
+              "| service:", payData.amount_cents,
+              "| tip:", payData.tip_cents,
+              "| total charged:", payData.charge_cents,
+              "| type:", daysOut > 7 ? "setup_intent" : "payment_intent"
+            );
+
+            return { clientSecret: payData.client_secret };
+          },
         });
 
-        const payData = await payRes.json();
-
-        if (payRes.ok && payData.client_secret) {
-          paymentClientSecret = payData.client_secret;
-          paymentIntentId     = payData.payment_intent_id || payData.setup_intent_id;
-
-          // DEBUG — remove after confirming client_secret is the full seti_xxx_secret_yyy string
-          console.info("[JECS T³] DEBUG client_secret:", paymentClientSecret);
-          console.info("[JECS T³] DEBUG full payData:", JSON.stringify(payData));
-
-          console.info("[JECS T³] Payment intent created:", paymentIntentId,
-            "| days out:", daysOut,
-            "| amount:", amountCents,
-            "| type:", daysOut > 7 ? "setup_intent" : "payment_intent"
-          );
-
-          // Get formatted date for modal display
-          const fmtDate2 = requestedDate
-            ? new Date(requestedDate + "T12:00:00").toLocaleDateString("en-US", {
-                weekday: "long", year: "numeric", month: "long", day: "numeric",
-              })
-            : "To be confirmed";
-
-          // Show the Stripe payment modal — wait for customer to enter card
-          setStatus("Please complete your secure payment…");
-          const paymentSuccess = await showPaymentModal({
-            clientSecret:  paymentClientSecret,
-            serviceLabel:  pkgLabel || "Quick Wash",
-            formattedDate: fmtDate2,
-            name,
-            srn,
-            timeWindow,
-            address,
-          });
-
-          if (!paymentSuccess) {
-            // Customer cancelled or card declined — booking saved but payment pending
-            console.warn("[JECS T³] Payment not completed by customer.");
-          } else {
-            console.info("[JECS T³] Payment confirmed by customer.");
-          }
-
+        if (!paymentSuccess) {
+          // Customer cancelled or card declined — booking saved but payment pending
+          console.warn("[JECS T³] Payment not completed by customer.");
         } else {
-          // Surface the real error clearly
-          console.error("[JECS T³] Worker returned error:",
-            "| status:", payRes.status,
-            "| error:", payData.error,
-            "| full response:", JSON.stringify(payData)
-          );
+          console.info("[JECS T³] Payment confirmed by customer.");
         }
       }
     } catch (payErr) {
